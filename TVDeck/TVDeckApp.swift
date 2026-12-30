@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @main
@@ -145,6 +146,25 @@ struct DeckView: View {
                     .allowsHitTesting(false)
             }
             .onTapGesture { navigationFocused = true }
+            .background(NavigationKeyMonitor { event in
+                guard navigationFocused, remote.connected != nil, !remote.busy else { return false }
+                let keys: [UInt16: String] = [
+                    123: "left", 124: "right", 125: "down", 126: "up",
+                    36: "select", 76: "select", 53: "menu",
+                ]
+                guard let operation = keys[event.keyCode] else { return false }
+                if event.type == .keyUp {
+                    heldKeys.remove(operation)
+                    return true
+                }
+                guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
+                    return false
+                }
+                heldKeys.insert(operation)
+                flashKey(operation)
+                Task { await remote.command(operation) }
+                return true
+            })
             .onKeyPress(phases: [.down, .repeat, .up], action: forwardKey)
             .onChange(of: navigationFocused) { _, focused in
                 if !focused { heldKeys.removeAll() }
@@ -398,5 +418,43 @@ private struct DeckKeyStyle: ButtonStyle {
             .scaleEffect(pressed && !reduceMotion ? 0.94 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: pressed)
             .opacity(enabled ? 1 : 0.32)
+    }
+}
+
+private struct NavigationKeyMonitor: NSViewRepresentable {
+    let handle: (NSEvent) -> Bool
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let coordinator = context.coordinator
+        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) {
+            [weak view, weak coordinator] event in
+            guard let window = view?.window, event.window === window,
+                  !(window.firstResponder is NSTextView),
+                  coordinator?.handle(event) == true else { return event }
+            return nil
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.handle = handle
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(handle: handle)
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+    }
+
+    final class Coordinator {
+        var handle: (NSEvent) -> Bool
+        var monitor: Any?
+
+        init(handle: @escaping (NSEvent) -> Bool) {
+            self.handle = handle
+        }
     }
 }
