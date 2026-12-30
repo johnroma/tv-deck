@@ -150,11 +150,15 @@ class Remote:
             media_tv, self.media_tv = self.media_tv, None
             await asyncio.gather(*media_tv.close(), return_exceptions=True)
             raise
+        state = playing.device_state.name
+        # Swiptv can report Paused while video is running and pin elapsed time at zero.
+        if app and (app.name or "").casefold() == "swiptv" and state == "Paused":
+            state = "Playback status unavailable"
         return {"nowPlaying": {
             "app": (app.name or app.identifier) if app else None,
             "title": playing.title,
             "detail": playing.series_name or playing.artist or playing.album,
-            "state": playing.device_state.name,
+            "state": state,
         }}
 
     async def handle(self, request):
