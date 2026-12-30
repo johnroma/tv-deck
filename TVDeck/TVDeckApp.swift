@@ -32,6 +32,7 @@ struct DeckView: View {
                     .padding(22)
                     .background(panel, in: RoundedRectangle(cornerRadius: 22))
                 VStack(alignment: .leading, spacing: 14) {
+                    nowPlayingPanel
                     keyboard
                     launcher
                 }
@@ -44,6 +45,9 @@ struct DeckView: View {
         .preferredColorScheme(.dark)
         .tint(accent)
         .task { await remote.scan(reconnect: true) }
+        .task(id: remote.connected?.id) {
+            if remote.connected != nil { await remote.followPlayback() }
+        }
         .onChange(of: remote.connected?.id) { _, device in
             if device != nil {
                 navigationFocused = true
@@ -253,6 +257,55 @@ struct DeckView: View {
         return .handled
     }
 
+    private var nowPlayingPanel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Now Playing").font(.headline)
+                Spacer()
+                if remote.connected != nil && !remote.mediaNeedsPairing {
+                    Button {
+                        Task { await remote.refreshMedia() }
+                    } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Refresh playback details")
+                }
+            }
+            if remote.connected == nil {
+                Text("Connect to an Apple TV to view playback.")
+                    .foregroundStyle(.secondary)
+            } else if remote.mediaNeedsPairing {
+                Button("Pair AirPlay for playback details") {
+                    Task { await remote.pairMedia() }
+                }
+                .disabled(remote.busy)
+                if let issue = remote.mediaIssue {
+                    Text(issue).foregroundStyle(.secondary).lineLimit(3)
+                }
+            } else if let issue = remote.mediaIssue {
+                Text(issue).foregroundStyle(.secondary).lineLimit(3)
+            } else if let playing = remote.nowPlaying {
+                if let app = playing.app {
+                    Text(app).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Text(playing.title ?? (playing.app == nil ? "No media reported" : playing.state))
+                    .fontWeight(.medium)
+                    .lineLimit(2)
+                if let detail = playing.detail {
+                    Text(detail).foregroundStyle(.secondary).lineLimit(1)
+                }
+                if playing.title != nil {
+                    Text(playing.state).foregroundStyle(.secondary).lineLimit(1)
+                }
+            } else {
+                Text("Waiting for playback details…").foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout)
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(panel, in: RoundedRectangle(cornerRadius: 18))
+    }
+
     private var keyboard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Send text").font(.headline)
@@ -352,7 +405,9 @@ struct DeckView: View {
     private var pairingSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Pair with \(remote.pairing?.name ?? "Apple TV")").font(.title2.bold())
-            Text("Enter the four digits shown on your television.")
+            Text(remote.pairingMedia
+                 ? "Enter the AirPlay code shown on your television."
+                 : "Enter the four digits shown on your television.")
                 .foregroundStyle(.secondary)
             TextField("Pairing code", text: $pin)
                 .textFieldStyle(.roundedBorder)

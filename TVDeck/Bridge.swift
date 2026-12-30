@@ -12,11 +12,21 @@ struct TVApp: Decodable, Identifiable {
     let name: String
 }
 
+struct NowPlaying: Decodable {
+    let app: String?
+    let title: String?
+    let detail: String?
+    let state: String
+}
+
 struct Reply: Decodable {
     let id: UUID
     let devices: [TVDevice]?
     let apps: [TVApp]?
     let needsPIN: Bool?
+    let nowPlaying: NowPlaying?
+    let mediaNeedsPairing: Bool?
+    let mediaUnavailable: String?
     let error: String?
 }
 

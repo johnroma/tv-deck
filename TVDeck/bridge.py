@@ -1,5 +1,6 @@
 """Local JSON-lines bridge between TV Deck and the pyatv client."""
 import asyncio
+from copy import deepcopy
 import ipaddress
 import json
 import os
@@ -8,7 +9,7 @@ import sys
 
 import pyatv
 from pyatv.const import InputAction, Protocol
-from pyatv.exceptions import BlockedStateError, ProtocolError
+from pyatv.exceptions import BlockedStateError, NotSupportedError, ProtocolError
 from pyatv.storage.file_storage import FileStorage
 
 
@@ -25,20 +26,25 @@ class Remote:
         self.devices = {}
         self.pairing = None
         self.pairing_id = None
+        self.pairing_protocol = None
+        self.media_tv = None
         self.tv = None
         self.connected_id = None
 
     async def cancel_pairing(self):
         pairing, self.pairing = self.pairing, None
         self.pairing_id = None
+        self.pairing_protocol = None
         if pairing:
             await pairing.close()
 
     async def disconnect(self):
         tv, self.tv = self.tv, None
         self.connected_id = None
-        if tv:
-            await asyncio.gather(*tv.close(), return_exceptions=True)
+        media_tv, self.media_tv = self.media_tv, None
+        tasks = [task for device in (tv, media_tv) if device for task in device.close()]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def scan(self, host):
         hosts = [str(ipaddress.IPv4Address(host))] if host else None
@@ -60,26 +66,37 @@ class Remote:
             for key, tv in sorted(self.devices.items(), key=lambda item: item[1].name.casefold())
         ]}
 
+    async def start_pairing(self, device_id, protocol):
+        await self.cancel_pairing()
+        device = self.devices[device_id]
+        self.pairing = await pyatv.pair(
+            device, protocol, self.loop, storage=self.storage, name="TV Deck",
+        )
+        self.pairing_id = device_id
+        self.pairing_protocol = protocol
+        try:
+            await self.pairing.begin()
+        except BaseException:
+            await self.cancel_pairing()
+            raise
+        return {"needsPIN": True}
+
+    async def connect_protocol(self, device, protocol):
+        config = deepcopy(device)
+        for service in config.services:
+            if service.protocol != protocol:
+                service.enabled = False
+        return await pyatv.connect(config, self.loop, protocol=protocol, storage=self.storage)
+
     async def connect(self, device_id, force_pair=False):
         await self.cancel_pairing()
         await self.disconnect()
         device = self.devices[device_id]
         if force_pair or not device.get_service(Protocol.Companion).credentials:
-            self.pairing = await pyatv.pair(
-                device, Protocol.Companion, self.loop, storage=self.storage, name="TV Deck",
-            )
-            self.pairing_id = device_id
-            try:
-                await self.pairing.begin()
-            except BaseException:
-                await self.cancel_pairing()
-                raise
-            return {"needsPIN": True}
+            return await self.start_pairing(device_id, Protocol.Companion)
         for attempt in range(2):
             try:
-                self.tv = await pyatv.connect(
-                    device, self.loop, protocol=Protocol.Companion, storage=self.storage,
-                )
+                self.tv = await self.connect_protocol(device, Protocol.Companion)
                 self.connected_id = device_id
                 break
             except ProtocolError as error:
@@ -92,6 +109,7 @@ class Remote:
         if self.pairing is None:
             raise ValueError("Start pairing again from the device menu.")
         device_id = self.pairing_id
+        protocol = self.pairing_protocol
         try:
             self.pairing.pin(int(pin))
             await self.pairing.finish()
@@ -101,6 +119,8 @@ class Remote:
             await self.storage.save()
         finally:
             await self.cancel_pairing()
+        if protocol == Protocol.AirPlay:
+            return {}
         try:
             return await self.connect(device_id)
         except Exception as error:
@@ -108,6 +128,34 @@ class Remote:
                 f"Pairing saved. Couldn’t connect to the Apple TV: {error}. "
                 "Select it from Devices to reconnect."
             ) from error
+
+    async def now_playing(self):
+        device = self.devices.get(self.connected_id)
+        service = device.get_service(Protocol.AirPlay) if device else None
+        if service is None or not service.enabled:
+            return {"mediaUnavailable": "AirPlay metadata is unavailable for this Apple TV."}
+        if not service.credentials:
+            return {"mediaNeedsPairing": True}
+        if self.media_tv is None:
+            self.media_tv = await self.connect_protocol(device, Protocol.AirPlay)
+        try:
+            playing = await self.media_tv.metadata.playing()
+            try:
+                app = self.media_tv.metadata.app
+            except NotSupportedError:
+                app = None
+        except NotSupportedError:
+            return {"mediaUnavailable": "This Apple TV did not expose playback details."}
+        except Exception:
+            media_tv, self.media_tv = self.media_tv, None
+            await asyncio.gather(*media_tv.close(), return_exceptions=True)
+            raise
+        return {"nowPlaying": {
+            "app": (app.name or app.identifier) if app else None,
+            "title": playing.title,
+            "detail": playing.series_name or playing.artist or playing.album,
+            "state": playing.device_state.name,
+        }}
 
     async def handle(self, request):
         operation = request["operation"]
@@ -123,6 +171,13 @@ class Remote:
             return {}
         if self.tv is None:
             raise ValueError("Connect to your Apple TV first.")
+
+        if operation == "media_pair":
+            if self.connected_id not in self.devices:
+                raise ValueError("Search for the Apple TV again before pairing AirPlay.")
+            return await self.start_pairing(self.connected_id, Protocol.AirPlay)
+        if operation == "now_playing":
+            return await self.now_playing()
 
         if operation in REMOTE_KEYS:
             await getattr(self.tv.remote_control, operation)()
