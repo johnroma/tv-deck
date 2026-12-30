@@ -19,6 +19,8 @@ struct DeckView: View {
     @FocusState private var navigationFocused: Bool
     @State private var pin = ""
     @State private var showAddress = false
+    @State private var heldKeys: Set<String> = []
+    @State private var keyFlashes: [String: UUID] = [:]
 
     var body: some View {
         VStack(spacing: 18) {
@@ -143,7 +145,10 @@ struct DeckView: View {
                     .allowsHitTesting(false)
             }
             .onTapGesture { navigationFocused = true }
-            .onKeyPress(phases: [.down, .repeat], action: forwardKey)
+            .onKeyPress(phases: [.down, .repeat, .up], action: forwardKey)
+            .onChange(of: navigationFocused) { _, focused in
+                if !focused { heldKeys.removeAll() }
+            }
             HStack(spacing: 8) {
                 remoteKey("Back", "arrow.uturn.backward", "menu", caption: true)
                 remoteKey("Home", "house", "home", caption: true)
@@ -183,7 +188,16 @@ struct DeckView: View {
             .upArrow: "up", .downArrow: "down", .leftArrow: "left", .rightArrow: "right",
             .return: "select", .escape: "menu",
         ]
+        if press.phase == .up {
+            if let operation = navigation[press.key] {
+                heldKeys.remove(operation)
+                return .handled
+            }
+            return .ignored
+        }
         if let operation = navigation[press.key] {
+            heldKeys.insert(operation)
+            flashKey(operation)
             Task { await remote.command(operation) }
         } else if press.key == .delete {
             Task { await remote.command("keyboard_delete") }
@@ -332,12 +346,22 @@ struct DeckView: View {
         Task { await remote.scan() }
     }
 
+    private func flashKey(_ command: String) {
+        let flash = UUID()
+        keyFlashes[command] = flash
+        Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            if keyFlashes[command] == flash { keyFlashes[command] = nil }
+        }
+    }
+
     private func remoteKey(
         _ title: String, _ symbol: String, _ command: String,
         primary: Bool = false, caption: Bool = false
     ) -> some View {
         Button {
             navigationFocused = true
+            flashKey(command)
             Task { await remote.command(command) }
         } label: {
             VStack(spacing: 3) {
@@ -346,7 +370,10 @@ struct DeckView: View {
             }
             .frame(width: caption ? 66 : 56, height: caption ? 42 : 38)
         }
-        .buttonStyle(DeckKeyStyle(primary: primary, accent: accent))
+        .buttonStyle(DeckKeyStyle(
+            primary: primary, accent: accent,
+            highlighted: heldKeys.contains(command) || keyFlashes[command] != nil
+        ))
         .accessibilityLabel(title)
         .help(title)
         .disabled(remote.connected == nil || remote.busy)
@@ -356,15 +383,20 @@ struct DeckView: View {
 private struct DeckKeyStyle: ButtonStyle {
     let primary: Bool
     let accent: Color
+    let highlighted: Bool
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(primary ? Color.black : Color.white)
+        let pressed = enabled && (configuration.isPressed || highlighted)
+        return configuration.label
+            .foregroundStyle(primary || pressed ? Color.black : Color.white)
             .background(
-                primary ? accent : .white.opacity(configuration.isPressed ? 0.19 : 0.09),
+                pressed ? (primary ? Color.white : accent) : (primary ? accent : .white.opacity(0.09)),
                 in: RoundedRectangle(cornerRadius: 9)
             )
-            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.32)
+            .scaleEffect(pressed && !reduceMotion ? 0.94 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: pressed)
+            .opacity(enabled ? 1 : 0.32)
     }
 }
