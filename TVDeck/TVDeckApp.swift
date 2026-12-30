@@ -116,10 +116,10 @@ struct DeckView: View {
                 Button {
                     navigationFocused = true
                 } label: {
-                    Label("Focus navigation", systemImage: "keyboard")
+                    Label("Forward Mac keyboard", systemImage: "keyboard")
                         .labelStyle(.iconOnly)
                 }
-                .help("Focus arrow keys, Return, Escape and Space")
+                .help("Send navigation keys and typing to Apple TV")
                 .disabled(remote.connected == nil)
             }
             Spacer(minLength: 0)
@@ -142,15 +142,8 @@ struct DeckView: View {
                     .strokeBorder(accent.opacity(navigationFocused ? 0.65 : 0), lineWidth: 1)
                     .allowsHitTesting(false)
             }
-            .onKeyPress { press in
-                let keys: [KeyEquivalent: String] = [
-                    .upArrow: "up", .downArrow: "down", .leftArrow: "left", .rightArrow: "right",
-                    .return: "select", .escape: "menu", .space: "play_pause",
-                ]
-                guard press.modifiers.isEmpty, let operation = keys[press.key] else { return .ignored }
-                Task { await remote.command(operation) }
-                return .handled
-            }
+            .onTapGesture { navigationFocused = true }
+            .onKeyPress(phases: [.down, .repeat], action: forwardKey)
             HStack(spacing: 8) {
                 remoteKey("Back", "arrow.uturn.backward", "menu", caption: true)
                 remoteKey("Home", "house", "home", caption: true)
@@ -173,10 +166,37 @@ struct DeckView: View {
                 remoteKey("Skip forward", "goforward", "skip_forward")
             }
             Spacer(minLength: 0)
-            Text("Arrow keys to move · Return to select")
+            Text(navigationFocused
+                 ? "Keyboard active · Arrow keys to move · Return to select"
+                 : "Select the pad to use your Mac keyboard")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private func forwardKey(_ press: KeyPress) -> KeyPress.Result {
+        guard remote.connected != nil, !remote.busy,
+              press.modifiers.intersection([.command, .control, .option]).isEmpty else {
+            return .ignored
+        }
+        let navigation: [KeyEquivalent: String] = [
+            .upArrow: "up", .downArrow: "down", .leftArrow: "left", .rightArrow: "right",
+            .return: "select", .escape: "menu",
+        ]
+        if let operation = navigation[press.key] {
+            Task { await remote.command(operation) }
+        } else if press.key == .delete {
+            Task { await remote.command("keyboard_delete") }
+        } else if press.key == .space {
+            Task { await remote.command("keyboard_space") }
+        } else {
+            guard !press.characters.isEmpty,
+                  press.characters.unicodeScalars.allSatisfy({
+                      !CharacterSet.controlCharacters.contains($0) && !(0xF700...0xF8FF).contains($0.value)
+                  }) else { return .ignored }
+            Task { await remote.command("keyboard_text", value: press.characters) }
+        }
+        return .handled
     }
 
     private var keyboard: some View {

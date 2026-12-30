@@ -135,6 +135,17 @@ class Remote:
             if await self.tv.keyboard.text_get() is None:
                 raise ValueError("Open a text field on the Apple TV first.")
             await self.tv.keyboard.text_append(value)
+        elif operation == "keyboard_text":
+            await self.tv.keyboard.text_append(value)
+        elif operation == "keyboard_space":
+            if await self.tv.keyboard.text_get() is None:
+                await self.tv.remote_control.play_pause()
+            else:
+                await self.tv.keyboard.text_append(" ")
+        elif operation == "keyboard_delete":
+            current = await self.tv.keyboard.text_get()
+            if current:
+                await self.tv.keyboard.text_set(current[:-1])
         elif operation == "apps":
             return {"apps": [
                 {"id": app.identifier, "name": app.name}

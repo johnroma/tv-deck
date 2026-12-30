@@ -70,7 +70,8 @@ final class RemoteModel: ObservableObject {
 
     @discardableResult
     func command(_ key: String, value: String = "") async -> Bool {
-        guard connected != nil, !busy, queued < 6 else { return false }
+        let queueLimit = key.hasPrefix("keyboard_") ? 64 : 6
+        guard connected != nil, !busy, queued < queueLimit else { return false }
         queued += 1
         defer { queued -= 1 }
         do {
