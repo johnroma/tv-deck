@@ -192,12 +192,12 @@ struct DeckView: View {
             }
             Button {
                 navigationFocused = true
-                Task { await remote.command("audio_output") }
+                Task { await remote.command("control_center") }
             } label: {
-                Label("Audio Output", systemImage: "airplay.audio")
+                Label("Control Center", systemImage: "switch.2")
             }
-            .keyboardShortcut("o", modifiers: [.command, .shift])
-            .help("Open Apple TV Control Center, then choose Audio (⇧⌘O)")
+            .keyboardShortcut("c", modifiers: [.command, .shift])
+            .help("Open Apple TV Control Center (⇧⌘C)")
             .disabled(remote.connected == nil || remote.busy)
             Spacer(minLength: 0)
             Text(navigationFocused

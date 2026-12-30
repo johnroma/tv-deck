@@ -130,7 +130,7 @@ class Remote:
             await self.tv.power.turn_on()
         elif operation == "sleep":
             await self.tv.power.turn_off()
-        elif operation == "audio_output":
+        elif operation == "control_center":
             await self.tv.remote_control.home(InputAction.Hold)
         elif operation == "text":
             if await self.tv.keyboard.text_get() is None:
