@@ -190,6 +190,15 @@ struct DeckView: View {
                 remoteKey("Volume up", "speaker.plus", "volume_up")
                 remoteKey("Skip forward", "goforward", "skip_forward")
             }
+            Button {
+                navigationFocused = true
+                Task { await remote.command("audio_output") }
+            } label: {
+                Label("Audio Output", systemImage: "airplay.audio")
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
+            .help("Open Apple TV Control Center, then choose Audio (⇧⌘O)")
+            .disabled(remote.connected == nil || remote.busy)
             Spacer(minLength: 0)
             Text(navigationFocused
                  ? "Keyboard active · Arrow keys to move · Return to select"

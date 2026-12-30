@@ -7,14 +7,14 @@ from pathlib import Path
 import sys
 
 import pyatv
-from pyatv.const import Protocol
-from pyatv.exceptions import ProtocolError
+from pyatv.const import InputAction, Protocol
+from pyatv.exceptions import BlockedStateError, ProtocolError
 from pyatv.storage.file_storage import FileStorage
 
 
 REMOTE_KEYS = frozenset({
     "up", "down", "left", "right", "select", "menu", "home",
-    "play_pause", "skip_backward", "skip_forward",
+    "play_pause", "skip_backward", "skip_forward", "volume_up", "volume_down",
 })
 
 
@@ -26,6 +26,7 @@ class Remote:
         self.pairing = None
         self.pairing_id = None
         self.tv = None
+        self.connected_id = None
 
     async def cancel_pairing(self):
         pairing, self.pairing = self.pairing, None
@@ -35,6 +36,7 @@ class Remote:
 
     async def disconnect(self):
         tv, self.tv = self.tv, None
+        self.connected_id = None
         if tv:
             await asyncio.gather(*tv.close(), return_exceptions=True)
 
@@ -78,6 +80,7 @@ class Remote:
                 self.tv = await pyatv.connect(
                     device, self.loop, protocol=Protocol.Companion, storage=self.storage,
                 )
+                self.connected_id = device_id
                 break
             except ProtocolError as error:
                 if attempt or str(error) != "Command _systemInfo failed":
@@ -127,10 +130,8 @@ class Remote:
             await self.tv.power.turn_on()
         elif operation == "sleep":
             await self.tv.power.turn_off()
-        elif operation == "volume_up":
-            await self.tv.audio.volume_up()
-        elif operation == "volume_down":
-            await self.tv.audio.volume_down()
+        elif operation == "audio_output":
+            await self.tv.remote_control.home(InputAction.Hold)
         elif operation == "text":
             if await self.tv.keyboard.text_get() is None:
                 raise ValueError("Open a text field on the Apple TV first.")
@@ -157,6 +158,19 @@ class Remote:
             raise ValueError("Unknown remote command.")
         return {}
 
+    async def dispatch(self, request):
+        try:
+            return await self.handle(request)
+        except BlockedStateError:
+            device_id = self.connected_id
+            if device_id is None or device_id not in self.devices:
+                raise RuntimeError("The Apple TV disconnected. Select it from Devices to reconnect.")
+            result = await self.connect(device_id)
+            if result.get("needsPIN"):
+                await self.cancel_pairing()
+                raise RuntimeError("The Apple TV disconnected. Select it from Devices to pair again.")
+            return await self.handle(request)
+
 
 async def main():
     os.umask(0o077)
@@ -169,7 +183,7 @@ async def main():
         while line := await asyncio.to_thread(sys.stdin.readline):
             request = json.loads(line)
             try:
-                response = await asyncio.wait_for(remote.handle(request), timeout=15)
+                response = await asyncio.wait_for(remote.dispatch(request), timeout=20)
             except TimeoutError:
                 response = {"error": "The Apple TV did not respond. Check its network connection."}
             except Exception as error:
