@@ -1,0 +1,7 @@
+.venv/
+.build/
+__pycache__/
+xcuserdata/
+
+# Xcode creates this wrapper when opening the project.
+/TVDeck.xcodeproj/project.xcworkspace/

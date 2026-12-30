@@ -1,0 +1,175 @@
+"""Local JSON-lines bridge between TV Deck and the pyatv client."""
+import asyncio
+import ipaddress
+import json
+import os
+from pathlib import Path
+import sys
+
+import pyatv
+from pyatv.const import Protocol
+from pyatv.exceptions import ProtocolError
+from pyatv.storage.file_storage import FileStorage
+
+
+REMOTE_KEYS = frozenset({
+    "up", "down", "left", "right", "select", "menu", "home",
+    "play_pause", "skip_backward", "skip_forward",
+})
+
+
+class Remote:
+    def __init__(self, path):
+        self.loop = asyncio.get_running_loop()
+        self.storage = FileStorage(str(path), self.loop)
+        self.devices = {}
+        self.pairing = None
+        self.pairing_id = None
+        self.tv = None
+
+    async def cancel_pairing(self):
+        pairing, self.pairing = self.pairing, None
+        self.pairing_id = None
+        if pairing:
+            await pairing.close()
+
+    async def disconnect(self):
+        tv, self.tv = self.tv, None
+        if tv:
+            await asyncio.gather(*tv.close(), return_exceptions=True)
+
+    async def scan(self, host):
+        hosts = [str(ipaddress.IPv4Address(host))] if host else None
+        devices = await pyatv.scan(
+            self.loop, timeout=4, protocol={Protocol.Companion, Protocol.AirPlay},
+            hosts=hosts, storage=self.storage,
+        )
+        self.devices = {
+            device.identifier: device
+            for device in devices
+            if (service := device.get_service(Protocol.Companion))
+            and service.enabled and device.identifier
+        }
+        return {"devices": [
+            {
+                "id": key, "name": tv.name, "address": str(tv.address),
+                "paired": bool(tv.get_service(Protocol.Companion).credentials),
+            }
+            for key, tv in sorted(self.devices.items(), key=lambda item: item[1].name.casefold())
+        ]}
+
+    async def connect(self, device_id, force_pair=False):
+        await self.cancel_pairing()
+        await self.disconnect()
+        device = self.devices[device_id]
+        if force_pair or not device.get_service(Protocol.Companion).credentials:
+            self.pairing = await pyatv.pair(
+                device, Protocol.Companion, self.loop, storage=self.storage, name="TV Deck",
+            )
+            self.pairing_id = device_id
+            try:
+                await self.pairing.begin()
+            except BaseException:
+                await self.cancel_pairing()
+                raise
+            return {"needsPIN": True}
+        for attempt in range(2):
+            try:
+                self.tv = await pyatv.connect(
+                    device, self.loop, protocol=Protocol.Companion, storage=self.storage,
+                )
+                break
+            except ProtocolError as error:
+                if attempt or str(error) != "Command _systemInfo failed":
+                    raise
+                await asyncio.sleep(0.75)
+        return {}
+
+    async def finish_pairing(self, pin):
+        if self.pairing is None:
+            raise ValueError("Start pairing again from the device menu.")
+        device_id = self.pairing_id
+        try:
+            self.pairing.pin(int(pin))
+            await self.pairing.finish()
+            if not self.pairing.has_paired:
+                raise ValueError("Pairing failed. Check the code on your TV.")
+            self.devices[device_id].apply(await self.storage.get_settings(self.devices[device_id]))
+            await self.storage.save()
+        finally:
+            await self.cancel_pairing()
+        try:
+            return await self.connect(device_id)
+        except Exception as error:
+            raise RuntimeError(
+                f"Pairing saved. Couldn’t connect to the Apple TV: {error}. "
+                "Select it from Devices to reconnect."
+            ) from error
+
+    async def handle(self, request):
+        operation = request["operation"]
+        value = request.get("value", "")
+        if operation == "scan":
+            return await self.scan(value)
+        if operation == "connect" or operation == "pair":
+            return await self.connect(value, force_pair=operation == "pair")
+        if operation == "pin":
+            return await self.finish_pairing(value)
+        if operation == "cancel":
+            await self.cancel_pairing()
+            return {}
+        if self.tv is None:
+            raise ValueError("Connect to your Apple TV first.")
+
+        if operation in REMOTE_KEYS:
+            await getattr(self.tv.remote_control, operation)()
+        elif operation == "wake":
+            await self.tv.power.turn_on()
+        elif operation == "sleep":
+            await self.tv.power.turn_off()
+        elif operation == "volume_up":
+            await self.tv.audio.volume_up()
+        elif operation == "volume_down":
+            await self.tv.audio.volume_down()
+        elif operation == "text":
+            if await self.tv.keyboard.text_get() is None:
+                raise ValueError("Open a text field on the Apple TV first.")
+            await self.tv.keyboard.text_append(value)
+        elif operation == "apps":
+            return {"apps": [
+                {"id": app.identifier, "name": app.name}
+                for app in sorted(await self.tv.apps.app_list(), key=lambda app: app.name.casefold())
+            ]}
+        elif operation == "launch":
+            await self.tv.apps.launch_app(value)
+        else:
+            raise ValueError("Unknown remote command.")
+        return {}
+
+
+async def main():
+    os.umask(0o077)
+    path = Path(sys.argv[1])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    remote = Remote(path)
+    await remote.storage.load()
+
+    try:
+        while line := await asyncio.to_thread(sys.stdin.readline):
+            request = json.loads(line)
+            try:
+                response = await asyncio.wait_for(remote.handle(request), timeout=15)
+            except TimeoutError:
+                response = {"error": "The Apple TV did not respond. Check its network connection."}
+            except Exception as error:
+                response = {"error": str(error).strip() or type(error).__name__}
+            print(json.dumps({"id": request["id"], **response}), flush=True)
+    finally:
+        try:
+            await remote.cancel_pairing()
+        finally:
+            await remote.disconnect()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
