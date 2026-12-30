@@ -16,7 +16,7 @@ struct NowPlaying: Decodable {
     let app: String?
     let title: String?
     let detail: String?
-    let state: String
+    let state: String?
 }
 
 struct Reply: Decodable {

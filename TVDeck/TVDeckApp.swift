@@ -287,14 +287,16 @@ struct DeckView: View {
                 if let app = playing.app {
                     Text(app).foregroundStyle(.secondary).lineLimit(1)
                 }
-                Text(playing.title ?? (playing.app == nil ? "No media reported" : playing.state))
-                    .fontWeight(.medium)
-                    .lineLimit(2)
+                if let title = playing.title {
+                    Text(title).fontWeight(.medium).lineLimit(2)
+                } else if playing.app == nil {
+                    Text("No media reported").fontWeight(.medium)
+                }
                 if let detail = playing.detail {
                     Text(detail).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if playing.title != nil {
-                    Text(playing.state).foregroundStyle(.secondary).lineLimit(1)
+                if let state = playing.state, playing.title != nil || playing.app != nil {
+                    Text(state).foregroundStyle(.secondary).lineLimit(1)
                 }
             } else {
                 Text("Waiting for playback details…").foregroundStyle(.secondary)

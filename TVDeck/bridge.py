@@ -153,7 +153,7 @@ class Remote:
         state = playing.device_state.name
         # Swiptv can report Paused while video is running and pin elapsed time at zero.
         if app and (app.name or "").casefold() == "swiptv" and state == "Paused":
-            state = "Playback status unavailable"
+            state = None
         return {"nowPlaying": {
             "app": (app.name or app.identifier) if app else None,
             "title": playing.title,
