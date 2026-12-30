@@ -190,14 +190,25 @@ struct DeckView: View {
                 remoteKey("Volume up", "speaker.plus", "volume_up")
                 remoteKey("Skip forward", "goforward", "skip_forward")
             }
-            Button {
-                navigationFocused = true
-                Task { await remote.command("control_center") }
-            } label: {
-                Label("Control Center", systemImage: "switch.2")
+            HStack(spacing: 8) {
+                Button {
+                    navigationFocused = true
+                    Task { await remote.command("audio_output") }
+                } label: {
+                    Label("Audio Output", systemImage: "airplay.audio")
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .help("Open the Apple TV speaker picker (⇧⌘O)")
+
+                Button {
+                    navigationFocused = true
+                    Task { await remote.command("control_center") }
+                } label: {
+                    Label("Control Center", systemImage: "switch.2")
+                }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+                .help("Open Apple TV Control Center (⇧⌘C)")
             }
-            .keyboardShortcut("c", modifiers: [.command, .shift])
-            .help("Open Apple TV Control Center (⇧⌘C)")
             .disabled(remote.connected == nil || remote.busy)
             Spacer(minLength: 0)
             Text(navigationFocused

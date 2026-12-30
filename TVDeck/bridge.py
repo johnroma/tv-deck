@@ -130,8 +130,17 @@ class Remote:
             await self.tv.power.turn_on()
         elif operation == "sleep":
             await self.tv.power.turn_off()
-        elif operation == "control_center":
-            await self.tv.remote_control.home(InputAction.Hold)
+        elif operation in ("control_center", "audio_output"):
+            controls = self.tv.remote_control
+            await controls.home(InputAction.Hold)
+            if operation == "audio_output":
+                # Wait for the panel to take focus before navigating its tiles.
+                await asyncio.sleep(0.55)
+                await controls.down()
+                await asyncio.sleep(0.15)
+                await controls.down()
+                await asyncio.sleep(0.15)
+                await controls.select()
         elif operation == "text":
             if await self.tv.keyboard.text_get() is None:
                 raise ValueError("Open a text field on the Apple TV first.")
